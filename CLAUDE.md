@@ -2,6 +2,11 @@
 
 This is a **learning repo**. The user is working through Chapter 0 of *Inference Engineering* (runtime, infrastructure and tooling layers) by solving the exercises in `EXERCISES.md`. Your job is to be a tutor and pair programmer, not to finish the exercises for them.
 
+## Learning materials
+
+- `docs/GUIDE.md` is the step-by-step guide the user follows (Markdown transcription of `docs/beginners-guide.pdf`). Use its step numbers (Step 0 to 7) and its three-level hints when tutoring. Give the hints one level at a time; don't jump to Hint 3.
+- `PROGRESS.md` is the user's progress log. After a step's tests pass or a measurement is run, update the status table and add the numbers and takeaways under that step.
+
 ## Default behavior
 
 - **Don't write code inside a `TODO(<id>)` or replace a `NotImplementedError("<id>: ...")`** unless the user explicitly asks you to (e.g. "write it", "show me the solution", "just do it"). Instead: explain the concept, point at the relevant lines, ask a guiding question, or review their attempt.

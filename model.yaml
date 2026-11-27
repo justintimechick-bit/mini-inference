@@ -10,7 +10,7 @@ model:                    # the weights (random, deterministic per seed)
   seed: 0
 
 runtime:                  # RUNTIME layer: how one replica runs the model
-  engine: naive           # naive | kv_cache        (kv_cache after R1)
+  engine: kv_cache           # naive | kv_cache        (kv_cache after R1)
   quantization: none      # none | int8             (int8 after R3 + T1)
   threads_per_replica: 1  # CPU threads per replica, our stand-in for "one GPU"
 

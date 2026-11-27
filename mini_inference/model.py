@@ -58,8 +58,14 @@ class KVCache:
         TODO(R1): implement this. k_new / v_new have shape
         (batch, n_heads, num_new_tokens, head_dim).
         """
-        raise NotImplementedError("R1: implement KVCache.update (see EXERCISES.md)")
-
+        
+        if self.k[layer] is None:
+            self.k[layer] = k_new
+            self.v[layer] = v_new
+        else:
+            self.k[layer] = torch.cat([self.k[layer], k_new], dim = 2)
+            self.v[layer] = torch.cat([self.v[layer], v_new], dim = 2)
+        return self.k[layer], self.v[layer]
 
 class CausalSelfAttention(nn.Module):
     def __init__(self, cfg: ModelConfig, layer_idx: int):
@@ -86,7 +92,10 @@ class CausalSelfAttention(nn.Module):
         # positions (no cache). Is it still correct when q is 1 new token and
         # k covers the whole history? Read the docs for
         # torch.nn.functional.scaled_dot_product_attention carefully.
-        y = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        if q.shape[2] == k.shape[2]:
+            y = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        else:
+            y = F.scaled_dot_product_attention(q, k, v)
 
         y = y.transpose(1, 2).contiguous().view(B, T, C)
         return self.out(y)
@@ -140,7 +149,8 @@ class TinyGPT(nn.Module):
         B, T = idx.shape
         # TODO(R1): if `cache` already holds earlier tokens, which positions are
         # these new tokens at?
-        pos = torch.arange(0, T, device=idx.device)
+        start = cache.seq_len() if cache is not None else 0
+        pos = torch.arange(start, start+T, device=idx.device)
         x = self.tok_emb(idx) + self.pos_emb(pos)
         for block in self.blocks:
             x = block(x, cache)

@@ -98,7 +98,23 @@ def generate_with_kv_cache(
       3. Decode: feed only the single newest token each step, reusing the cache.
     You will also need to finish KVCache.update and fix two TODOs in model.py.
     """
-    raise NotImplementedError("R1: implement generate_with_kv_cache (see EXERCISES.md)")
+
+    ids = prompt_ids(model, prompt, max_new_tokens)          # same
+    gen = torch.Generator().manual_seed(seed)                # same
+    cache = model.new_cache()                                              # NEW: make the cache (once!)
+    x = torch.tensor([ids])                                  # same: step 0 feeds the whole prompt
+    new: list[int] = []                                      # same
+    t0 = time.perf_counter()                                 # same
+    ttft = 0.0                                               # same
+    for step in range(max_new_tokens):                       # same
+        logits = model(x, cache)[:, -1, :]                     # CHANGED: pass the cache in
+        nxt = pick_next(logits, temperature, gen)            # same
+        new.append(int(nxt.item()))                          # same
+        x = nxt                                              # CHANGED: next input = only the new token
+        if step == 0:                                        # same
+            ttft = time.perf_counter() - t0                  # same
+    total = time.perf_counter() - t0                         # same
+    return GenerationResult(new, decode(new), len(ids), ttft, total)   # same
 
 
 @torch.inference_mode()
