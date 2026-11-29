@@ -9,7 +9,7 @@ what I learned. Baseline numbers come first so every later step has something to
 |---|---|---|---|
 | 0 | Setup and tour | 🟨 | baseline 9/9 ✅ · exercises 2/32 (expected) |
 | 1 | R1 KV cache | ✅ | R1 3/3 · baseline 9/9 · platform 9× req/s |
-| 2 | R2 batching | ⬜ | |
+| 2 | R2 batching | 🟨 | 2a ✅ · 2b ⬜ (stretch) · bench ⬜ |
 | 3 | R3 int8 quantization | ⬜ | |
 | 4 | I1 least-loaded routing | ⬜ | |
 | 5 | I2 failover | ⬜ | |
@@ -224,7 +224,38 @@ Same setup as Step 0: 2 replicas, round_robin, 1 thread each, `load_test.py --co
 - Little's Law still holds: 55.3 req/s × 0.07 s ≈ 3.9 ≈ concurrency 4, so the system is still full.
   It's just draining each request 9× faster.
 
-**Finished:** 2026-11-27
+**Finished:** 2026-11-27 · **Commit:** ac44d64
+
+---
+
+## Step 2 (R2): Batching
+
+**Started:** 2026-11-29
+
+### 2a. `generate_batch`, same-length prompts ✅
+
+`test_R2_batch_same_length_matches_naive` passes (4 prompts × 9 tokens, batched tokens == naive
+tokens for each). R1 3/3, baseline 9/9.
+
+It's my 1d loop with batch size B instead of 1. **The model and cache needed no changes**: batch is
+already the first dimension of every shape, and 1a/1b/1c work for any B as long as prompts are the
+same length.
+
+- Input: `torch.tensor(all_ids)`, a list of B id-lists → `(B, T)`. Every row must be the same
+  length, because a tensor is a rectangle (R2b fails with `expected sequence of length 5 ... (got 25)`).
+- Output: `nxt` is `(B, 1)`, where row `i` belongs to prompt `i`. Keep one list per **prompt**
+  (`new[i]`) and append `nxt[i, 0]` each step. `x = nxt` still works as the next input.
+- Every prompt shares each forward pass, so they all get the **same TTFT and the same total time**.
+  Nobody finishes before the batch does.
+- Python lessons: shape letters in comments (`B, T`) and field names (`token_ids`, `prompt_tokens`)
+  are **labels, not variables**. Blanks get filled with names that were assigned with `=` or passed
+  as arguments. Use `[[] for _ in range(B)]`, not `[[]] * B` (that's B references to one list).
+- `prompt_tokens` must be `len(all_ids[i])` (the prompt), not `len(new[i])` (the output). The test
+  doesn't check it, so a bug there would pass silently.
+
+### Still to do
+- 2b (stretch): different-length prompts (`-k R2b`)
+- Measure: batching section of `runtime_bench.py` with `--batch 1, 4, 16, 32`
 
 <!-- Template for each step:
 **Started:** YYYY-MM-DD · **Finished:** YYYY-MM-DD · **Commit:** <sha>

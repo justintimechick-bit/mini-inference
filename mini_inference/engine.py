@@ -132,7 +132,27 @@ def generate_batch(
     TODO(R2b): prompts of different lengths (stretch). Any approach is fine:
                bucketing by length, or padding + attention masks.
     """
-    raise NotImplementedError("R2: implement generate_batch (see EXERCISES.md)")
+    all_ids = [prompt_ids(model, p, max_new_tokens) for p in prompts]   # one id list per prompt
+    B = len(prompts)                                                    # how many prompts
+    cache = model.new_cache()
+    x = torch.tensor(all_ids)                       # (B, T): see #1
+    new = [[] for _ in range(B)]                # one empty list per prompt: see #2
+    t0 = time.perf_counter()
+    ttft = 0.0
+    for step in range(max_new_tokens):
+        logits = model(x, cache)[:, -1, :]      # (B, vocab)
+        nxt = pick_next(logits, 0.0, None)      # (B, 1), greedy
+        for i in range(B):
+            new[i].append(int(nxt[i, 0]))     # row i → prompt i's list
+        x = nxt                             # see #3
+        if step == 0:
+            ttft = time.perf_counter() - t0
+    total = time.perf_counter() - t0
+    results = []
+    for i in range(B):
+        results.append(GenerationResult(new[i], decode(new[i]), len(all_ids[i]), ttft, total))
+    return results
+
 
 
 @torch.inference_mode()
