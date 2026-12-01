@@ -132,6 +132,24 @@ def generate_batch(
     TODO(R2b): prompts of different lengths (stretch). Any approach is fine:
                bucketing by length, or padding + attention masks.
     """
+        # 1. group prompt POSITIONS by token length
+    groups = {}
+    for i, p in enumerate(prompts):                 # i = position, p = prompt text
+        n = len(prompt_ids(model, p, max_new_tokens))
+        if n not in groups:
+            groups[n] = []                    # start an empty list for this length
+        groups[n].append(i)                       # remember this prompt's position
+    # 2. run each group as one batch; put results back in their original slots
+    results = [None] * len(prompts)
+    for length, positions in groups.items():
+        group_prompts = [prompts[j] for j in positions]
+        group_results = _generate_same_length(model, group_prompts, max_new_tokens)
+        for pos, res in zip(positions, group_results):
+            results[pos] = res
+    return results
+
+
+def _generate_same_length(model, prompts, max_new_tokens):
     all_ids = [prompt_ids(model, p, max_new_tokens) for p in prompts]   # one id list per prompt
     B = len(prompts)                                                    # how many prompts
     cache = model.new_cache()
@@ -152,8 +170,6 @@ def generate_batch(
     for i in range(B):
         results.append(GenerationResult(new[i], decode(new[i]), len(all_ids[i]), ttft, total))
     return results
-
-
 
 @torch.inference_mode()
 def generate_speculative(

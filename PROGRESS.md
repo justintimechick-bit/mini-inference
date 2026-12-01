@@ -9,7 +9,7 @@ what I learned. Baseline numbers come first so every later step has something to
 |---|---|---|---|
 | 0 | Setup and tour | 🟨 | baseline 9/9 ✅ · exercises 2/32 (expected) |
 | 1 | R1 KV cache | ✅ | R1 3/3 · baseline 9/9 · platform 9× req/s |
-| 2 | R2 batching | 🟨 | 2a ✅ · 2b ⬜ (stretch) · bench ⬜ |
+| 2 | R2 batching | ✅ | R2 + R2b 2/2 · R1 3/3 · baseline 9/9 |
 | 3 | R3 int8 quantization | ⬜ | |
 | 4 | I1 least-loaded routing | ⬜ | |
 | 5 | I2 failover | ⬜ | |
@@ -253,9 +253,62 @@ same length.
 - `prompt_tokens` must be `len(all_ids[i])` (the prompt), not `len(new[i])` (the output). The test
   doesn't check it, so a bug there would pass silently.
 
-### Still to do
-- 2b (stretch): different-length prompts (`-k R2b`)
-- Measure: batching section of `runtime_bench.py` with `--batch 1, 4, 16, 32`
+### Measurements (2026-12-01), Apple M5 Pro
+
+**Gotcha:** `--batch` only changes the **"Batching" section at the bottom** of `runtime_bench.py`.
+The top table (naive / kv_cache / int8) is always a single request, so it doesn't move.
+
+Default settings (prompt 256, 128 new tokens, 5 threads). "One at a time" = the kv_cache engine run N times.
+
+| batch | one at a time | batched | speedup |
+|---|---|---|---|
+| 1  | 0.13 s, ~960 tok/s | 0.13 s | 0.9–1.1× (noise: a batch of 1 *is* one request) |
+| 4  | 0.54 s, 951 tok/s  | 0.70 s, 727 tok/s | **0.8×** (repeatable, so batching is slower!) |
+| 8  | 0.96 s, 1062 tok/s | 0.82 s, 1245 tok/s | 1.2× |
+| 16 | 2.13 s, 964 tok/s  | 1.78 s, 1151 tok/s | 1.2× |
+| 32 | 4.16 s, 985 tok/s  | 2.86 s, 1431 tok/s | **1.5×** (peak) |
+| 64 | 7.72 s, 1061 tok/s | 6.07 s, 1349 tok/s | 1.3× (falling again) |
+
+Follow-up experiments:
+
+| setup | batch 4 | batch 16 |
+|---|---|---|
+| `--threads 1` (prompt 256) | 0.7× | 0.7× |
+| `--threads 1 --prompt-len 16 --new-tokens 32` (tiny KV cache) | 0.8× | **2.5×** |
+
+### Takeaways
+- Gains are much smaller than the guide's "about 2×", and they level off and then fall. Batching
+  only helps when **reading the weights** is the bottleneck, and here it often isn't.
+- **The KV cache is the new memory bottleneck.** Per token, K+V = 2 × 384 × 4 B × 6 layers ≈ 18 KB.
+  A 384-token sequence is ≈ 7 MB, which fits in the M5 Pro's 16 MB L2. A batch of 16 is ≈ 110 MB, which
+  doesn't, and `torch.cat` copies the whole cache every step. Shrinking the cache (16-token prompts)
+  turned batch 16 from 0.7× into 2.5×. That's evidence for this explanation, not proof.
+- Batch 4 is slower even with a tiny cache. My best guess is small-batch overhead: at batch 1 each
+  matmul is a matrix × vector, which has a fast special-case path on CPU. Unconfirmed.
+- **The latency trade-off:** at batch 32 every request finishes at 2.86 s, against 0.13 s alone. That's
+  ~22× worse latency for 1.5× more throughput.
+- On a GPU, weights are GBs (far bigger than any cache), so batch-1 decode is strongly memory-bound
+  and batching pays off much more. There, KV-cache **memory** is what limits how big a batch can be,
+  which is why vLLM's PagedAttention manages KV memory so carefully.
+
+### 2b. Different-length prompts (bucketing) ✅
+
+Both R2 tests pass; R1 3/3, baseline 9/9.
+
+- Moved the 2a body into a helper, `_generate_same_length`. `generate_batch` now groups prompt
+  **positions** by token length in a dict (`{5: [0], 25: [1], 14: [2], 1: [3]}`), runs the helper once
+  per group, and writes each result back with `results[pos] = res` so the output order matches the
+  input order (`.append` would have kept the *processing* order instead).
+- Limitation: prompts only share a batch if they have exactly the same length. The ragged test has 4
+  different lengths, so it becomes 4 batches of 1, with no speedup. Real engines pad prompts to a
+  common length and mask the padding, or use continuous batching.
+- Groups run one after another, so later groups wait for earlier ones. Each group's `t0` starts
+  fresh, so the reported TTFT **hides** that wait.
+- Python lessons: `enumerate` gives `(position, item)` pairs; `zip` walks two lists in step; a
+  list-comprehension variable (`j`) only exists inside its brackets; `print` + `pytest -s` shows what a
+  variable really holds (strings instead of positions in `groups`).
+
+**Finished:** 2026-12-01
 
 <!-- Template for each step:
 **Started:** YYYY-MM-DD · **Finished:** YYYY-MM-DD · **Commit:** <sha>
