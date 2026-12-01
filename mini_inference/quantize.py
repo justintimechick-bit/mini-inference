@@ -34,15 +34,22 @@ class Int8Linear(nn.Module):
       forward:  dequantize (int8 -> float * scale) and do the matmul.
     """
 
+
     def __init__(self, linear: nn.Linear):
         super().__init__()
         assert linear.bias is None, "this toy only handles bias-free Linear layers"
         self.in_features = linear.in_features
         self.out_features = linear.out_features
-        raise NotImplementedError("R3: implement Int8Linear.__init__ (see EXERCISES.md)")
+        w = linear.weight.detach()                          # (out, in) float32 weights
+        row_max = w.abs().amax(dim=1, keepdim=True)       # step 1: biggest |value| in each row → (out, 1)
+        scale = (row_max / 127).clamp(min=1e-8)             # step 2: tick spacing per row
+        q = torch.round(w / scale).to(torch.int8)             # step 3: which tick, rounded, as int8
+        self.register_buffer("q", q)                      # step 4: store the ticks...
+        self.register_buffer("scale", scale)                  #         ...and the scales
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        raise NotImplementedError("R3: implement Int8Linear.forward (see EXERCISES.md)")
+        weight = self.q.float() * self.scale                       # step 5: ticks × scale → floats again
+        return x @ weight.t()                               # the same math nn.Linear does
 
 
 def quantize_model_int8(model: nn.Module) -> nn.Module:

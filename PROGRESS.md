@@ -10,7 +10,7 @@ what I learned. Baseline numbers come first so every later step has something to
 | 0 | Setup and tour | 🟨 | baseline 9/9 ✅ · exercises 2/32 (expected) |
 | 1 | R1 KV cache | ✅ | R1 3/3 · baseline 9/9 · platform 9× req/s |
 | 2 | R2 batching | ✅ | R2 + R2b 2/2 · R1 3/3 · baseline 9/9 |
-| 3 | R3 int8 quantization | ⬜ | |
+| 3 | R3 int8 quantization | ✅ | R3 3/3 · 44.4 → 12.5 MB · int8+kv 4.2× slower on CPU |
 | 4 | I1 least-loaded routing | ⬜ | |
 | 5 | I2 failover | ⬜ | |
 | 6 | I3 autoscaling | ⬜ | |
@@ -313,6 +313,76 @@ Both R2 tests pass; R1 3/3, baseline 9/9.
 - Python lessons: `enumerate` gives `(position, item)` pairs; `zip` walks two lists in step; a
   list-comprehension variable (`j`) only exists inside its brackets; `print` + `pytest -s` shows what a
   variable really holds (strings instead of positions in `groups`).
+
+**Finished:** 2026-12-01 · **Commit:** 4ed26c6
+
+---
+
+## Step 3 (R3): int8 quantization
+
+**Started:** 2026-12-01
+
+### `Int8Linear` ✅
+
+All 3 R3 tests pass; R1+R2 still pass, baseline 9/9.
+
+| check | result |
+|---|---|
+| one layer, relative output error | **0.40%** (test allows 2%) |
+| model weights | **44.4 MB → 12.5 MB** (3.55× smaller) |
+| still fp32 (embeddings + LayerNorms) | 1.8 MB |
+| top-1 token agreement vs fp32 (full model, one sentence) | 94% |
+
+- **Scale = a ruler.** int8 has 127 ticks each side of 0; scale = tick spacing = `row_max / 127`,
+  so the biggest weight lands on tick 127. Store `round(w / scale)` as int8 + one fp32 scale per row;
+  use `q × scale`. Rounding is the only place precision is lost.
+- One scale **per row**: a single global scale would be set by the biggest weight anywhere, and
+  small rows would round to 0.
+- 3.55×, not 4×: the per-row scales and the unquantized "select pieces" (embeddings, LayerNorms)
+  stay fp32.
+- `register_buffer` keeps int8 + scale on the module (counted in `weight_bytes`), and since the
+  original `linear` isn't kept, the fp32 weight is dropped.
+- Python lessons: anything `forward` needs from `__init__` must be stored on `self` (locals vanish);
+  a class with two `def forward` silently uses the **last** one; the string in `register_buffer` is
+  the *name*, the second argument is the *value*.
+
+### Measurements (2026-12-01)
+
+`runtime_bench.py` defaults (prompt 256, 128 new tokens, 5 threads), two runs averaged:
+
+| variant | TTFT (ms) | decode tok/s | total (s) | weights MB |
+|---|---|---|---|---|
+| naive (fp32) | 8.6 | 92.0 | 1.39 | 44.4 |
+| kv_cache (fp32) | 8.7 | 1008 | 0.13 | 44.4 |
+| int8 + naive | 11.4 | 73.7 | 1.74 | **12.5** |
+| int8 + kv_cache | 11.6 | **238** | 0.55 | **12.5** |
+
+My predictions: weights ≈ 12.5 MB ✅ (exactly); "a lot slower" ✅ for kv_cache (**4.2×** slower), but
+only ~20% slower for naive.
+
+### Takeaways
+- **Why int8 hurts kv_cache far more than naive:** `forward` rebuilds the *whole* fp32 weight matrix
+  on every call, a fixed cost per forward pass. Naive's passes process ~256-384 tokens each, so the
+  big matmul hides that cost (~20%). A kv decode pass processes **1 token**, a tiny matmul, so the
+  rebuild dominates (4.2×). Prefill (TTFT) is in between: ~1.3× slower.
+- Worse, the rebuild **writes a fresh 44 MB fp32 copy** every step, so int8 decode moves *more*
+  memory than fp32 decode, which defeats the point on a memory-bound phase.
+- General lesson: **overhead per call vs work per call.** An optimization with fixed per-call
+  overhead pays off on big calls (prefill) and hurts on small ones (decode).
+
+### What a GPU does differently
+- **Fused dequantization:** the int8 → float conversion happens inside the matmul kernel, in
+  registers, right before each weight is used. No fp32 copy is ever written, so decode reads
+  **1 byte/weight instead of 4**. The conversion math is nearly free; the CPU version's cost was the
+  44 MB of memory traffic.
+- Memory-bound decode ≈ bytes moved, so the ceiling is **~4×** faster decode (I first guessed 16×).
+  In practice ~2-3×, because scales, KV-cache reads and activations don't shrink.
+- **Low-precision tensor cores** (int8/fp8) do the math directly, at ~2× the throughput of 16-bit.
+  That helps the **compute-bound** phase (prefill/TTFT, big batches), while fewer bytes helps the
+  **memory-bound** phase (decode). Chapter 0: "access more compute" + "reduce memory burden".
+- The freed memory can hold a bigger KV cache, which means bigger batches (links back to R2).
+- Lesson: runtime gains need **software and hardware** together. The same idea is 4× slower or
+  2-3× faster depending on the kernel.
 
 **Finished:** 2026-12-01
 
