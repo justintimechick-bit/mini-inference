@@ -302,6 +302,12 @@ Both R2 tests pass; R1 3/3, baseline 9/9.
 - Limitation: prompts only share a batch if they have exactly the same length. The ragged test has 4
   different lengths, so it becomes 4 batches of 1, with no speedup. Real engines pad prompts to a
   common length and mask the padding, or use continuous batching.
+- **Why padding would be faster:** not list handling (microseconds), but the number of **forward
+  passes**. Bucketing the ragged test means 4 weight reads per decode step for 4 tokens; padded into
+  one `(4, T)` rectangle, it's 1 read for 4 tokens. The mask must hide pad positions, and since the
+  pads live in the KV cache, it has to hide them on **every decode step** (so the 1c "decode = no
+  mask" shortcut breaks). Left padding keeps the new tokens right after the real ones, but then
+  positions must be computed per row. Cost: pad tokens waste prefill compute.
 - Groups run one after another, so later groups wait for earlier ones. Each group's `t0` starts
   fresh, so the reported TTFT **hides** that wait.
 - Python lessons: `enumerate` gives `(position, item)` pairs; `zip` walks two lists in step; a
